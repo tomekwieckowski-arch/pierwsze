@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RIVER RIDE</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a0a;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: 'Courier New', monospace;
+  }
+  canvas {
+    display: block;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    border: 2px solid #222;
+    box-shadow: 0 0 50px rgba(0,80,200,0.5), 0 0 100px rgba(0,40,100,0.3);
+  }
+  #sub {
+    color: #444;
+    font: 10px 'Courier New', monospace;
+    margin-top: 8px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="sub">Arrow Keys / WASD &mdash; Space to Start</div>
+<script>
+'use strict';
+
+// ── CANVAS SETUP ──────────────────────────────────────────────────────────────
+const C   = document.getElementById('c');
+const ctx = C.getContext('2d');
+const GW  = 320;
+const GH  = 480;
+C.width   = GW;
+C.height  = GH;
+
+function resize() {
+  const scale = Math.min(
+    (window.innerWidth  - 20) / GW,
+    (window.innerHeight - 60) / GH
+  );
+  const s = Math.max(1, Math.floor(scale));
+  C.style.width  = (GW * s) + 'px';
+  C.style.height = (GH * s) + 'px';
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── CONSTANTS ─────────────────────────────────────────────────────────────────
+const HUD_H  = 44;   // pixels reserved for HUD at top
+const SEG_H  = 12;   // height in pixels of each river segment
+const BOAT_W = 14;   // boat half-width (drawing reference)
+const BOAT_H = 22;   // boat height (drawing reference)
+
+// ── PALETTE (retro 8-bit inspired) ───────────────────────────────────────────
+const COL = {
+  water:     '#1040c0',
+  waterDark: '#0828a0',
+  bank:      '#186018',
+  bankEdge:  '#0d3d0d',
+  rock:      '#787870',
+  rockHi:    '#b0b0a8',
+  boatHull:  '#d8d8d8',
+  boatCabin: '#808080',
+  boatWin:   '#cceeff',
+  wake:      'rgba(160,200,255,0.55)',
+  hudBg:     '#111111',
+  score:     '#ffff00',
+  white:     '#ffffff',
+  lives:     '#00ff88',
+  red:       '#ff3333',
+  orange:    '#ff8800',
+  green:     '#00ff44',
+};
+
+// ── INPUT ─────────────────────────────────────────────────────────────────────
+const keys = Object.create(null);
+window.addEventListener('keydown', function(e) {
+  keys[e.code] = true;
+  if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))
+    e.preventDefault();
+});
+window.addEventListener('keyup', function(e) { delete keys[e.code]; });
+
+// ── AUDIO ─────────────────────────────────────────────────────────────────────
+var audioCtx = null;
+
+function initAudio() {
+  if (audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+}
+
+function beep(freq, type, dur, vol, endFreq) {
+  if (!audioCtx) return;
+  var osc  = audioCtx.createOscillator();
+  var gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.type = type;
+  var t = audioCtx.currentTime;
+  osc.frequency.setValueAtTime(freq, t);
+  if (endFreq != null)
+    osc.frequency.exponentialRampToValueAtTime(endFreq, t + dur);
+  gain.gain.setValueAtTime(Math.min(vol, 0.35), t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  osc.start(t);
+  osc.stop(t + dur + 0.02);
+}
+
+function sfxStart() {
+  beep(350, 'square', 0.06, 0.2, 700);
+}
+function sfxEngine() {
+  beep(55 + gSpeed * 10, 'square', 0.05, 0.02);
+}
+function sfxCrash() {
+  beep(220, 'sawtooth', 0.12, 0.25, 60);
+  setTimeout(function() { beep(110, 'sawtooth', 0.2, 0.2, 50); }, 120);
+}
+function sfxGameOver() {
+  beep(440, 'square', 0.12, 0.18, 220);
+  setTimeout(function() { beep(330, 'square', 0.12, 0.15, 165); }, 200);
+  setTimeout(function() { beep(220, 'square', 0.25, 0.15, 110); }, 400);
+}
+
+// ── GAME STATE ────────────────────────────────────────────────────────────────
+var gState;        // 'title' | 'playing' | 'dying' | 'gameover'
+var gScore;
+var gHiScore = 0;
+var gLives;
+var gSpeed;
+var gFrame;
+var gEngTimer;     // countdown to next engine sound
+var gDieTimer;     // countdown during death animation
+
+// ── PARTICLES ─────────────────────────────────────────────────────────────────
+var particles = [];
+
+function spawnExplosion(bx, by) {
+  particles = [];
+  var cols = ['#ff4400','#ffaa00','#ffff00','#ffffff','#ff6600','#ff2200'];
+  for (var i = 0; i < 26; i++) {
+    var a = Math.random() * Math.PI * 2;
+    var s = 0.8 + Math.random() * 3.5;
+    particles.push({
+      x: bx, y: by,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s,
+      life: 35 + Math.random() * 35,
+      maxLife: 70,
+      col: cols[Math.floor(Math.random() * cols.length)],
+      sz: 2 + Math.random() * 2,
+    });
+  }
+}
+
+// ── RIVER ─────────────────────────────────────────────────────────────────────
+// Each segment: { lx, rx, rock: {x, r} | null }
+var segs   = [];
+var segOff = 0;   // sub-pixel scroll offset, 0 … SEG_H
+
+// River generator state
+var rLx, rRx, rVl, rVr;
+
+function minRiverW() {
+  return Math.max(65, 195 - Math.floor(gScore / 70));
+}
+
+function mkSeg() {
+  rVl += (Math.random() - 0.5) * 2.4;
+  rVr += (Math.random() - 0.5) * 2.4;
+  rVl *= 0.78;
+  rVr *= 0.78;
+  rLx += rVl;
+  rRx += rVr;
+
+  var mw = minRiverW();
+  rLx = Math.max(10, Math.min(rLx, GW - mw - 10));
+  rRx = Math.min(GW - 10, Math.max(rRx, rLx + mw));
+
+  // Occasional rock
+  var rock = null;
+  var chance = Math.min(0.28, 0.07 + gScore / 3500);
+  if (Math.random() < chance && (rRx - rLx) > 75) {
+    var rx = rLx + 16 + Math.random() * (rRx - rLx - 32);
+    rock = { x: rx, r: 6 + Math.random() * 5 };
+  }
+  return { lx: rLx, rx: rRx, rock: rock };
+}
+
+function initRiver() {
+  rLx = 60; rRx = 260; rVl = 0; rVr = 0;
+  segs   = [];
+  segOff = 0;
+  var n = Math.ceil(GH / SEG_H) + 6;
+  for (var i = 0; i < n; i++) segs.push(mkSeg());
+}
+
+// Return interpolated {lx, rx} at screen-y coordinate py
+function riverAt(py) {
+  var t  = (py - HUD_H + segOff) / SEG_H;
+  var i  = Math.floor(t);
+  var f  = t - i;
+  var a  = segs[Math.max(0, Math.min(i,     segs.length - 1))];
+  var b  = segs[Math.max(0, Math.min(i + 1, segs.length - 1))];
+  return {
+    lx: a.lx + (b.lx - a.lx) * f,
+    rx: a.rx + (b.rx - a.rx) * f,
+  };
+}
+
+function scrollRiver() {
+  segOff += gSpeed;
+  while (segOff >= SEG_H) {
+    segOff -= SEG_H;
+    segs.shift();
+    segs.push(mkSeg());
+    if (gState === 'playing') gScore++;
+  }
+}
+
+// ── BOAT ──────────────────────────────────────────────────────────────────────
+var boat = { x: 0, y: 0, inv: 0 };
+
+function resetBoat() {
+  boat.x   = GW / 2;
+  boat.y   = GH - 90;
+  boat.inv = 140;  // invincibility frames
+}
+
+// ── COLLISION ─────────────────────────────────────────────────────────────────
+function checkCollisions() {
+  if (boat.inv > 0) return false;
+
+  // Sample points around the boat outline
+  var pts = [
+    [boat.x,            boat.y - BOAT_H / 2],       // bow
+    [boat.x - BOAT_W/2, boat.y - BOAT_H / 6],       // upper-left
+    [boat.x + BOAT_W/2, boat.y - BOAT_H / 6],       // upper-right
+    [boat.x - BOAT_W/2, boat.y + BOAT_H / 3],       // lower-left
+    [boat.x + BOAT_W/2, boat.y + BOAT_H / 3],       // lower-right
+    [boat.x,            boat.y + BOAT_H / 2],       // stern
+  ];
+
+  for (var pi = 0; pi < pts.length; pi++) {
+    var px = pts[pi][0];
+    var py = pts[pi][1];
+    var r  = riverAt(py);
+    if (px < r.lx + 1 || px > r.rx - 1) return true;
+  }
+
+  // Rock collision
+  var yTop = boat.y - BOAT_H / 2;
+  var yBot = boat.y + BOAT_H / 2;
+  var i0   = Math.max(0, Math.floor((yTop - HUD_H + segOff) / SEG_H));
+  var i1   = Math.min(segs.length - 1, Math.ceil((yBot - HUD_H + segOff) / SEG_H));
+
+  for (var i = i0; i <= i1; i++) {
+    var s = segs[i];
+    if (!s.rock) continue;
+    var rockY = i * SEG_H - segOff + HUD_H + SEG_H * 0.5;
+    var dx    = boat.x - s.rock.x;
+    var dy    = boat.y - rockY;
+    var minD  = s.rock.r + 6;
+    if (dx * dx + dy * dy < minD * minD) return true;
+  }
+
+  return false;
+}
+
+// ── GAME CONTROL ──────────────────────────────────────────────────────────────
+function startGame() {
+  gScore   = 0;
+  gLives   = 3;
+  gSpeed   = 2.5;
+  gFrame   = 0;
+  gEngTimer = 0;
+  gDieTimer = 0;
+  gState   = 'playing';
+  initRiver();
+  resetBoat();
+  sfxStart();
+}
+
+function killBoat() {
+  gLives--;
+  gState    = 'dying';
+  gDieTimer = 90;
+  boat.inv  = 9999;
+  spawnExplosion(boat.x, boat.y);
+  sfxCrash();
+}
+
+// ── UPDATE ────────────────────────────────────────────────────────────────────
+function update() {
+  gFrame++;
+
+  if (gState === 'dying') {
+    scrollRiver();
+    for (var pi = 0; pi < particles.length; pi++) {
+      var p = particles[pi];
+      p.x += p.vx; p.y += p.vy;
+      p.vx *= 0.93; p.vy *= 0.93;
+      p.life--;
+    }
+    particles = particles.filter(function(p) { return p.life > 0; });
+    gDieTimer--;
+    if (gDieTimer <= 0) {
+      if (gLives <= 0) {
+        gState = 'gameover';
+        if (gScore > gHiScore) gHiScore = gScore;
+        sfxGameOver();
+      } else {
+        gState = 'playing';
+        resetBoat();
+      }
+    }
+    return;
+  }
+
+  if (gState === 'gameover') return;
+  if (gState !== 'playing')  return; // title: just tick gFrame
+
+  // Speed ramp
+  gSpeed = Math.min(10, 2.5 + gFrame / 700);
+
+  // Engine rumble
+  gEngTimer--;
+  if (gEngTimer <= 0) {
+    gEngTimer = Math.max(3, Math.round(10 - gSpeed));
+    sfxEngine();
+  }
+
+  // Boat movement
+  var bspd = 3.0 + gSpeed * 0.22;
+  if (keys['ArrowLeft']  || keys['KeyA']) boat.x -= bspd;
+  if (keys['ArrowRight'] || keys['KeyD']) boat.x += bspd;
+  if (keys['ArrowUp']    || keys['KeyW']) boat.y -= bspd * 0.6;
+  if (keys['ArrowDown']  || keys['KeyS']) boat.y += bspd * 0.6;
+
+  // Clamp to play area
+  boat.x = Math.max(BOAT_W / 2 + 2, Math.min(GW - BOAT_W / 2 - 2, boat.x));
+  boat.y = Math.max(HUD_H + BOAT_H / 2 + 2, Math.min(GH - BOAT_H / 2 - 2, boat.y));
+
+  scrollRiver();
+
+  if (boat.inv > 0) boat.inv--;
+  if (checkCollisions()) killBoat();
+}
+
+// ── DRAW: river ───────────────────────────────────────────────────────────────
+function drawRiver() {
+  // Water base
+  ctx.fillStyle = COL.water;
+  ctx.fillRect(0, HUD_H, GW, GH - HUD_H);
+
+  // Deeper water tint at edges of river
+  for (var i = 0; i < segs.length; i++) {
+    var s  = segs[i];
+    var sy = i * SEG_H - segOff + HUD_H;
+    if (sy + SEG_H < HUD_H || sy > GH) continue;
+
+    // Left bank
+    if (s.lx > 0) {
+      ctx.fillStyle = COL.bank;
+      ctx.fillRect(0, sy, s.lx, SEG_H + 1);
+      // Bank edge shadow
+      ctx.fillStyle = COL.bankEdge;
+      ctx.fillRect(s.lx - 2, sy, 3, SEG_H + 1);
+    }
+
+    // Right bank
+    if (s.rx < GW) {
+      ctx.fillStyle = COL.bank;
+      ctx.fillRect(s.rx, sy, GW - s.rx, SEG_H + 1);
+      // Bank edge shadow
+      ctx.fillStyle = COL.bankEdge;
+      ctx.fillRect(s.rx - 1, sy, 3, SEG_H + 1);
+    }
+
+    // Rock
+    if (s.rock) {
+      var rx = s.rock.x;
+      var rr = s.rock.r;
+      var ry = sy + SEG_H * 0.5;
+      ctx.fillStyle = COL.rock;
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, rr, rr * 0.65, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Rock highlight
+      ctx.fillStyle = COL.rockHi;
+      ctx.beginPath();
+      ctx.ellipse(rx - rr * 0.25, ry - rr * 0.25, rr * 0.35, rr * 0.22, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Water ripple lines
+  ctx.save();
+  ctx.strokeStyle = 'rgba(80,130,220,0.28)';
+  ctx.lineWidth   = 1;
+  for (var j = 0; j < segs.length; j += 2) {
+    var seg = segs[j];
+    var sy2 = j * SEG_H - segOff + HUD_H + SEG_H * 0.5;
+    if (sy2 < HUD_H || sy2 > GH) continue;
+    var cx = (seg.lx + seg.rx) / 2;
+    var hw = (seg.rx - seg.lx) * 0.25;
+    ctx.beginPath();
+    ctx.moveTo(cx - hw, sy2);
+    ctx.bezierCurveTo(cx - hw / 2, sy2 - 2, cx + hw / 2, sy2 + 2, cx + hw, sy2);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Danger flash when near banks
+  if (gState === 'playing' && boat.inv === 0) {
+    var rb = riverAt(boat.y);
+    var margin = 22;
+    if (boat.x - BOAT_W / 2 < rb.lx + margin || boat.x + BOAT_W / 2 > rb.rx - margin) {
+      var pulse = 0.1 + 0.08 * Math.abs(Math.sin(gFrame * 0.22));
+      ctx.fillStyle = 'rgba(255,0,0,' + pulse + ')';
+      ctx.fillRect(0, HUD_H, GW, GH - HUD_H);
+    }
+  }
+}
+
+// ── DRAW: boat ────────────────────────────────────────────────────────────────
+function drawBoat() {
+  // Flash when invincible
+  if (boat.inv > 0 && Math.floor(boat.inv / 7) % 2 === 0) return;
+
+  ctx.save();
+  ctx.translate(boat.x, boat.y);
+
+  // Wake (behind stern)
+  ctx.fillStyle = COL.wake;
+  ctx.beginPath();
+  ctx.moveTo(-BOAT_W / 2 + 2, BOAT_H / 2);
+  ctx.lineTo(-BOAT_W - 5, BOAT_H / 2 + 15);
+  ctx.lineTo(-1, BOAT_H / 2 + 7);
+  ctx.lineTo( 1, BOAT_H / 2 + 7);
+  ctx.lineTo(BOAT_W + 5, BOAT_H / 2 + 15);
+  ctx.lineTo(BOAT_W / 2 - 2, BOAT_H / 2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Hull
+  ctx.fillStyle = COL.boatHull;
+  ctx.beginPath();
+  ctx.moveTo(0, -BOAT_H / 2);                          // bow
+  ctx.lineTo(BOAT_W / 2,     BOAT_H / 2 - 4);
+  ctx.lineTo(BOAT_W / 2 - 1, BOAT_H / 2);
+  ctx.lineTo(-BOAT_W / 2 + 1, BOAT_H / 2);
+  ctx.lineTo(-BOAT_W / 2,    BOAT_H / 2 - 4);
+  ctx.closePath();
+  ctx.fill();
+
+  // Hull waterline stripe
+  ctx.strokeStyle = '#aaaaaa';
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.moveTo(-BOAT_W / 2 + 3, BOAT_H / 4);
+  ctx.lineTo(BOAT_W / 2 - 3,  BOAT_H / 4);
+  ctx.stroke();
+
+  // Cabin
+  var cw = BOAT_W * 0.58;
+  var ch = BOAT_H * 0.36;
+  ctx.fillStyle = COL.boatCabin;
+  ctx.fillRect(-cw / 2, -BOAT_H / 2 + 5, cw, ch);
+
+  // Cabin window
+  ctx.fillStyle = COL.boatWin;
+  ctx.fillRect(-cw / 4, -BOAT_H / 2 + 7, cw / 2, ch * 0.5);
+
+  ctx.restore();
+}
+
+function drawMiniBoat(bx, by) {
+  ctx.save();
+  ctx.translate(bx, by);
+  ctx.fillStyle = '#cccccc';
+  ctx.beginPath();
+  ctx.moveTo(0,  -6);
+  ctx.lineTo(5,   4);
+  ctx.lineTo(4,   6);
+  ctx.lineTo(-4,  6);
+  ctx.lineTo(-5,  4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+// ── DRAW: HUD ─────────────────────────────────────────────────────────────────
+function pad6(n) { return String(Math.max(0, n)).padStart(6, '0'); }
+
+function drawHUD() {
+  ctx.fillStyle = COL.hudBg;
+  ctx.fillRect(0, 0, GW, HUD_H);
+  ctx.fillStyle = '#2a2a2a';
+  ctx.fillRect(0, HUD_H - 1, GW, 1);
+
+  // Score (left)
+  ctx.textAlign = 'left';
+  ctx.fillStyle = COL.score;
+  ctx.font      = 'bold 11px "Courier New"';
+  ctx.fillText('SCORE', 8, 14);
+  ctx.font      = 'bold 16px "Courier New"';
+  ctx.fillText(pad6(gScore), 8, 33);
+
+  // Hi-score (centre)
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#888';
+  ctx.font      = 'bold 11px "Courier New"';
+  ctx.fillText('HI', GW / 2, 14);
+  ctx.fillStyle = '#cccccc';
+  ctx.font      = 'bold 16px "Courier New"';
+  ctx.fillText(pad6(gHiScore), GW / 2, 33);
+
+  // Lives (right)
+  ctx.textAlign = 'right';
+  ctx.fillStyle = COL.lives;
+  ctx.font      = 'bold 11px "Courier New"';
+  ctx.fillText('LIVES', GW - 8, 14);
+  for (var i = 0; i < Math.max(0, gLives); i++) {
+    drawMiniBoat(GW - 10 - i * 20, 28);
+  }
+
+  ctx.textAlign = 'left';
+}
+
+// ── DRAW: particles ───────────────────────────────────────────────────────────
+function drawParticles() {
+  for (var i = 0; i < particles.length; i++) {
+    var p = particles[i];
+    ctx.globalAlpha = p.life / p.maxLife;
+    ctx.fillStyle   = p.col;
+    ctx.fillRect(p.x - p.sz / 2, p.y - p.sz / 2, p.sz, p.sz);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ── DRAW: title screen ────────────────────────────────────────────────────────
+function drawTree(tx, ty) {
+  ctx.fillStyle = '#0e6e0e';
+  ctx.beginPath();
+  ctx.moveTo(tx, ty - 10);
+  ctx.lineTo(tx + 8, ty + 5);
+  ctx.lineTo(tx - 8, ty + 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#1a1a00';
+  ctx.fillRect(tx - 2, ty + 5, 4, 7);
+}
+
+function rrect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+}
+
+function drawTitle() {
+  // Sky / dark water backdrop
+  ctx.fillStyle = '#000d28';
+  ctx.fillRect(0, 0, GW, GH);
+
+  // River strip
+  ctx.fillStyle = '#0a2a80';
+  ctx.fillRect(50, 0, GW - 100, GH);
+
+  // Banks
+  ctx.fillStyle = '#134a13';
+  ctx.fillRect(0, 0, 50, GH);
+  ctx.fillRect(GW - 50, 0, 50, GH);
+
+  // Animated ripples
+  ctx.save();
+  ctx.strokeStyle = 'rgba(80,140,255,0.28)';
+  ctx.lineWidth   = 1.5;
+  for (var i = 0; i < 14; i++) {
+    var y  = ((gFrame * 0.6 + i * 37) % (GH + 20)) - 10;
+    var cx = GW / 2 + Math.sin(i * 1.1) * 28;
+    ctx.beginPath();
+    ctx.moveTo(cx - 30, y);
+    ctx.bezierCurveTo(cx - 15, y - 3, cx + 15, y + 3, cx + 30, y);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Trees
+  var treeData = [
+    [10,50],[25,130],[14,220],[30,310],[18,400],
+    [GW-15,80],[GW-28,160],[GW-12,250],[GW-30,340],[GW-20,430],
+  ];
+  for (var ti = 0; ti < treeData.length; ti++) {
+    drawTree(treeData[ti][0], treeData[ti][1]);
+  }
+
+  // Title panel
+  ctx.fillStyle = 'rgba(0,0,0,0.78)';
+  rrect(30, 100, GW - 60, 160, 8);
+  ctx.fill();
+  ctx.strokeStyle = COL.score;
+  ctx.lineWidth   = 2;
+  rrect(30, 100, GW - 60, 160, 8);
+  ctx.stroke();
+
+  // Title text
+  ctx.textAlign = 'center';
+  ctx.fillStyle = COL.score;
+  ctx.font      = 'bold 50px "Courier New"';
+  ctx.fillText('RIVER', GW / 2, 161);
+  ctx.fillText('RIDE',  GW / 2, 216);
+
+  ctx.fillStyle = COL.orange;
+  ctx.font      = '11px "Courier New"';
+  ctx.fillText('\u25c4 \u2605 VINTAGE ARCADE \u2605 \u25ba', GW / 2, 238);
+
+  // Instructions panel
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  rrect(30, 272, GW - 60, 68, 5);
+  ctx.fill();
+
+  ctx.fillStyle = '#1aff6a';
+  ctx.font      = '12px "Courier New"';
+  ctx.fillText('STEER YOUR BOAT THROUGH', GW / 2, 292);
+  ctx.fillText('THE WINDING RIVER!',      GW / 2, 310);
+  ctx.fillStyle = '#888888';
+  ctx.font      = '11px "Courier New"';
+  ctx.fillText('\u2190 \u2192 STEER    \u2191 \u2193 SPEED',  GW / 2, 330);
+
+  // Blinking start prompt
+  if (Math.floor(gFrame / 28) % 2 === 0) {
+    ctx.fillStyle = '#ffff00';
+    ctx.font      = 'bold 14px "Courier New"';
+    ctx.fillText('\u25ba  PRESS SPACE TO START  \u25c4', GW / 2, 370);
+  }
+
+  // Hi-score
+  if (gHiScore > 0) {
+    ctx.fillStyle = COL.orange;
+    ctx.font      = '12px "Courier New"';
+    ctx.fillText('BEST SCORE: ' + pad6(gHiScore), GW / 2, 408);
+  }
+
+  // Fake copyright
+  ctx.fillStyle = '#333';
+  ctx.font      = '9px "Courier New"';
+  ctx.fillText('\u00a9 1983  RIVER RIDE  ELECTRONICS  CO.', GW / 2, 466);
+
+  ctx.textAlign = 'left';
+}
+
+// ── DRAW: game over ───────────────────────────────────────────────────────────
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(0,0,0,0.72)';
+  ctx.fillRect(0, 0, GW, GH);
+
+  ctx.fillStyle = 'rgba(30,0,0,0.92)';
+  rrect(28, 130, GW - 56, 220, 8);
+  ctx.fill();
+  ctx.strokeStyle = COL.red;
+  ctx.lineWidth   = 2;
+  rrect(28, 130, GW - 56, 220, 8);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+
+  ctx.fillStyle = COL.red;
+  ctx.font      = 'bold 46px "Courier New"';
+  ctx.fillText('GAME', GW / 2, 195);
+  ctx.fillText('OVER', GW / 2, 248);
+
+  ctx.fillStyle = COL.score;
+  ctx.font      = '14px "Courier New"';
+  ctx.fillText('SCORE: ' + pad6(gScore), GW / 2, 286);
+
+  if (gScore > 0 && gScore >= gHiScore) {
+    ctx.fillStyle = COL.orange;
+    ctx.font      = 'bold 12px "Courier New"';
+    ctx.fillText('\u2605 NEW HIGH SCORE! \u2605', GW / 2, 310);
+  }
+
+  if (Math.floor(gFrame / 30) % 2 === 0) {
+    ctx.fillStyle = COL.white;
+    ctx.font      = '12px "Courier New"';
+    ctx.fillText('PRESS SPACE TO PLAY AGAIN', GW / 2, 338);
+  }
+
+  ctx.textAlign = 'left';
+}
+
+// ── RENDER ────────────────────────────────────────────────────────────────────
+function render() {
+  if (gState === 'title') {
+    drawTitle();
+    return;
+  }
+
+  drawRiver();
+
+  if (gState === 'dying') {
+    drawParticles();
+  } else {
+    drawBoat();
+  }
+
+  drawHUD();
+
+  if (gState === 'gameover') {
+    drawGameOver();
+  }
+}
+
+// ── SPACE / START HANDLER ─────────────────────────────────────────────────────
+window.addEventListener('keydown', function(e) {
+  if (e.code === 'Space') {
+    initAudio();
+    if (gState === 'title' || gState === 'gameover') {
+      startGame();
+    }
+  }
+});
+
+// ── MAIN LOOP ─────────────────────────────────────────────────────────────────
+var prevT = 0;
+function loop(t) {
+  if (t - prevT > 200) prevT = t - 16;
+  prevT = t;
+  update();
+  render();
+  requestAnimationFrame(loop);
+}
+
+// ── INIT ──────────────────────────────────────────────────────────────────────
+gState    = 'title';
+gScore    = 0;
+gHiScore  = 0;
+gLives    = 3;
+gSpeed    = 2.5;
+gFrame    = 0;
+gEngTimer = 0;
+gDieTimer = 0;
+initRiver();
+resetBoat();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
