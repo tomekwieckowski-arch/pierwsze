@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Circle & Cross</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #0f0f1a;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      color: #e0e0f0;
+      padding: 20px;
+    }
+
+    h1 {
+      font-size: 2.4rem;
+      letter-spacing: 3px;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+      background: linear-gradient(135deg, #e040fb, #00bcd4);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+
+    .subtitle {
+      font-size: 0.85rem;
+      color: #666;
+      margin-bottom: 28px;
+      letter-spacing: 1px;
+    }
+
+    /* Difficulty selector */
+    .difficulty-bar {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+
+    .diff-btn {
+      padding: 8px 20px;
+      border-radius: 999px;
+      border: 2px solid transparent;
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 600;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      transition: all 0.2s;
+      background: #1a1a2e;
+      color: #888;
+    }
+
+    .diff-btn:hover { color: #ddd; border-color: #444; }
+
+    .diff-btn.active[data-diff="easy"]    { background: #1b4332; border-color: #40c074; color: #40c074; }
+    .diff-btn.active[data-diff="medium"]  { background: #2d3a1a; border-color: #cddc39; color: #cddc39; }
+    .diff-btn.active[data-diff="extreme"] { background: #3a1a1a; border-color: #f44336; color: #f44336; }
+
+    /* Score */
+    .scoreboard {
+      display: flex;
+      gap: 30px;
+      margin-bottom: 24px;
+    }
+
+    .score-card {
+      text-align: center;
+      min-width: 70px;
+    }
+
+    .score-label {
+      font-size: 0.7rem;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: #666;
+      margin-bottom: 4px;
+    }
+
+    .score-value {
+      font-size: 2rem;
+      font-weight: 700;
+    }
+
+    .score-card.player .score-value  { color: #00bcd4; }
+    .score-card.draws  .score-value  { color: #888; }
+    .score-card.computer .score-value { color: #e040fb; }
+
+    /* Status */
+    .status {
+      height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1rem;
+      font-weight: 600;
+      letter-spacing: 1px;
+      margin-bottom: 18px;
+      transition: color 0.3s;
+    }
+
+    .status.player-turn  { color: #00bcd4; }
+    .status.computer-turn { color: #e040fb; }
+    .status.win-player   { color: #40c074; }
+    .status.win-computer { color: #f44336; }
+    .status.draw         { color: #999; }
+
+    /* Board */
+    .board {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      width: min(360px, 90vw);
+      margin-bottom: 22px;
+    }
+
+    .cell {
+      aspect-ratio: 1;
+      background: #1a1a2e;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.1s;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .cell:hover:not(.taken) { background: #22223a; transform: scale(1.04); }
+    .cell.taken { cursor: default; }
+    .cell.winning { background: #1e2f1e; animation: pulse 0.6s ease; }
+
+    @keyframes pulse {
+      0%   { transform: scale(1); }
+      40%  { transform: scale(1.08); }
+      100% { transform: scale(1); }
+    }
+
+    /* SVG symbols */
+    .cell svg { width: 56%; height: 56%; }
+
+    /* X — cross */
+    .cross-svg line {
+      stroke: #00bcd4;
+      stroke-width: 8;
+      stroke-linecap: round;
+      stroke-dasharray: 100;
+      stroke-dashoffset: 100;
+      animation: draw-line 0.3s ease forwards;
+    }
+    .cross-svg line:nth-child(2) { animation-delay: 0.15s; }
+
+    /* O — circle */
+    .circle-svg circle {
+      fill: none;
+      stroke: #e040fb;
+      stroke-width: 8;
+      stroke-linecap: round;
+      stroke-dasharray: 220;
+      stroke-dashoffset: 220;
+      animation: draw-circle 0.4s ease forwards;
+    }
+
+    @keyframes draw-line   { to { stroke-dashoffset: 0; } }
+    @keyframes draw-circle { to { stroke-dashoffset: 0; } }
+
+    /* Buttons */
+    .btn-row {
+      display: flex;
+      gap: 12px;
+    }
+
+    button.action-btn {
+      padding: 10px 28px;
+      border-radius: 999px;
+      border: none;
+      cursor: pointer;
+      font-size: 0.9rem;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      transition: opacity 0.2s, transform 0.1s;
+    }
+
+    button.action-btn:hover  { opacity: 0.88; transform: translateY(-1px); }
+    button.action-btn:active { transform: translateY(0); }
+
+    .btn-new-game {
+      background: linear-gradient(135deg, #e040fb, #00bcd4);
+      color: #0f0f1a;
+    }
+
+    .btn-reset-score {
+      background: #1a1a2e;
+      color: #666;
+      border: 1px solid #333;
+    }
+
+    .hint-label {
+      margin-top: 18px;
+      font-size: 0.72rem;
+      color: #444;
+      letter-spacing: 1px;
+    }
+  </style>
+</head>
+<body>
+
+<h1>Circle &amp; Cross</h1>
+<p class="subtitle">You are X &nbsp;·&nbsp; Computer is O</p>
+
+<div class="difficulty-bar">
+  <button class="diff-btn active" data-diff="easy">Easy</button>
+  <button class="diff-btn" data-diff="medium">Medium</button>
+  <button class="diff-btn" data-diff="extreme">Extreme</button>
+</div>
+
+<div class="scoreboard">
+  <div class="score-card player">
+    <div class="score-label">You</div>
+    <div class="score-value" id="score-player">0</div>
+  </div>
+  <div class="score-card draws">
+    <div class="score-label">Draws</div>
+    <div class="score-value" id="score-draws">0</div>
+  </div>
+  <div class="score-card computer">
+    <div class="score-label">CPU</div>
+    <div class="score-value" id="score-cpu">0</div>
+  </div>
+</div>
+
+<div class="status player-turn" id="status">Your turn</div>
+
+<div class="board" id="board">
+  <div class="cell" data-idx="0"></div>
+  <div class="cell" data-idx="1"></div>
+  <div class="cell" data-idx="2"></div>
+  <div class="cell" data-idx="3"></div>
+  <div class="cell" data-idx="4"></div>
+  <div class="cell" data-idx="5"></div>
+  <div class="cell" data-idx="6"></div>
+  <div class="cell" data-idx="7"></div>
+  <div class="cell" data-idx="8"></div>
+</div>
+
+<div class="btn-row">
+  <button class="action-btn btn-new-game" id="btn-new-game">New Game</button>
+  <button class="action-btn btn-reset-score" id="btn-reset">Reset Score</button>
+</div>
+
+<p class="hint-label" id="diff-hint">Easy · CPU plays randomly</p>
+
+<script>
+  // ─── Constants ──────────────────────────────────────────────────────────────
+  const WINS = [
+    [0,1,2],[3,4,5],[6,7,8],  // rows
+    [0,3,6],[1,4,7],[2,5,8],  // cols
+    [0,4,8],[2,4,6]           // diags
+  ];
+
+  const HINTS = {
+    easy:    'Easy · CPU plays randomly',
+    medium:  'Medium · CPU makes occasional smart moves',
+    extreme: 'Extreme · CPU is unbeatable (minimax)'
+  };
+
+  // ─── State ──────────────────────────────────────────────────────────────────
+  let board      = Array(9).fill(null); // null | 'X' | 'O'
+  let gameOver   = false;
+  let playerTurn = true;
+  let difficulty = 'easy';
+  let scores     = { player: 0, cpu: 0, draws: 0 };
+
+  // ─── DOM refs ───────────────────────────────────────────────────────────────
+  const cells      = document.querySelectorAll('.cell');
+  const statusEl   = document.getElementById('status');
+  const hintEl     = document.getElementById('diff-hint');
+  const scoreP     = document.getElementById('score-player');
+  const scoreC     = document.getElementById('score-cpu');
+  const scoreD     = document.getElementById('score-draws');
+
+  // ─── Difficulty buttons ──────────────────────────────────────────────────────
+  document.querySelectorAll('.diff-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.diff-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      difficulty = btn.dataset.diff;
+      hintEl.textContent = HINTS[difficulty];
+      newGame();
+    });
+  });
+
+  // ─── Board click ─────────────────────────────────────────────────────────────
+  cells.forEach(cell => {
+    cell.addEventListener('click', () => {
+      const idx = +cell.dataset.idx;
+      if (gameOver || !playerTurn || board[idx]) return;
+      makeMove(idx, 'X');
+      if (gameOver) return;
+      playerTurn = false;
+      setStatus('computer-turn', 'CPU is thinking…');
+      setTimeout(cpuMove, 420);
+    });
+  });
+
+  // ─── New game / reset ────────────────────────────────────────────────────────
+  document.getElementById('btn-new-game').addEventListener('click', newGame);
+  document.getElementById('btn-reset').addEventListener('click', () => {
+    scores = { player: 0, cpu: 0, draws: 0 };
+    updateScores();
+    newGame();
+  });
+
+  // ─── Core: make a move ───────────────────────────────────────────────────────
+  function makeMove(idx, who) {
+    board[idx] = who;
+    renderCell(cells[idx], who);
+
+    const win = checkWin(board, who);
+    if (win) {
+      highlightWin(win);
+      gameOver = true;
+      if (who === 'X') {
+        scores.player++;
+        setStatus('win-player', 'You win! 🎉');
+      } else {
+        scores.cpu++;
+        setStatus('win-computer', 'CPU wins!');
+      }
+      updateScores();
+      return;
+    }
+
+    if (board.every(v => v)) {
+      gameOver = true;
+      scores.draws++;
+      setStatus('draw', "It's a draw!");
+      updateScores();
+      return;
+    }
+
+    if (who === 'X') {
+      // (status updated by caller after this returns)
+    } else {
+      playerTurn = true;
+      setStatus('player-turn', 'Your turn');
+    }
+  }
+
+  // ─── CPU move dispatcher ─────────────────────────────────────────────────────
+  function cpuMove() {
+    if (gameOver) return;
+    let idx;
+    if (difficulty === 'easy') {
+      idx = easyMove();
+    } else if (difficulty === 'medium') {
+      idx = mediumMove();
+    } else {
+      idx = extremeMove();
+    }
+    makeMove(idx, 'O');
+  }
+
+  // Easy: pure random
+  function easyMove() {
+    const empty = board.map((v,i) => v ? null : i).filter(i => i !== null);
+    return empty[Math.floor(Math.random() * empty.length)];
+  }
+
+  // Medium: 60% chance of smart move, 40% random
+  function mediumMove() {
+    if (Math.random() < 0.6) {
+      return smartMove() ?? easyMove();
+    }
+    return easyMove();
+  }
+
+  // smartMove: block/win heuristic (no full minimax)
+  function smartMove() {
+    // 1. Can CPU win immediately?
+    const win = findWinningMove(board, 'O');
+    if (win !== null) return win;
+    // 2. Block player?
+    const block = findWinningMove(board, 'X');
+    if (block !== null) return block;
+    // 3. Take center
+    if (!board[4]) return 4;
+    // 4. Take a corner
+    const corners = [0, 2, 6, 8].filter(i => !board[i]);
+    if (corners.length) return corners[Math.floor(Math.random() * corners.length)];
+    return null;
+  }
+
+  // Extreme: full minimax — unbeatable
+  function extremeMove() {
+    let best = -Infinity, bestIdx = null;
+    for (let i = 0; i < 9; i++) {
+      if (board[i]) continue;
+      board[i] = 'O';
+      const score = minimax(board, false, -Infinity, Infinity);
+      board[i] = null;
+      if (score > best) { best = score; bestIdx = i; }
+    }
+    return bestIdx;
+  }
+
+  function minimax(b, isMax, alpha, beta) {
+    const winner = checkWinBoard(b);
+    if (winner === 'O') return 10;
+    if (winner === 'X') return -10;
+    if (b.every(v => v)) return 0;
+
+    if (isMax) {
+      let best = -Infinity;
+      for (let i = 0; i < 9; i++) {
+        if (b[i]) continue;
+        b[i] = 'O';
+        best = Math.max(best, minimax(b, false, alpha, beta));
+        b[i] = null;
+        alpha = Math.max(alpha, best);
+        if (beta <= alpha) break;
+      }
+      return best;
+    } else {
+      let best = Infinity;
+      for (let i = 0; i < 9; i++) {
+        if (b[i]) continue;
+        b[i] = 'X';
+        best = Math.min(best, minimax(b, true, alpha, beta));
+        b[i] = null;
+        beta = Math.min(beta, best);
+        if (beta <= alpha) break;
+      }
+      return best;
+    }
+  }
+
+  // ─── Win helpers ─────────────────────────────────────────────────────────────
+  function checkWin(b, who) {
+    return WINS.find(([a,c,d]) => b[a] === who && b[c] === who && b[d] === who) || null;
+  }
+
+  function checkWinBoard(b) {
+    for (const who of ['X', 'O']) {
+      if (checkWin(b, who)) return who;
+    }
+    return null;
+  }
+
+  function findWinningMove(b, who) {
+    for (let i = 0; i < 9; i++) {
+      if (b[i]) continue;
+      b[i] = who;
+      const win = checkWin(b, who);
+      b[i] = null;
+      if (win) return i;
+    }
+    return null;
+  }
+
+  // ─── Rendering ───────────────────────────────────────────────────────────────
+  function renderCell(cell, who) {
+    cell.classList.add('taken');
+    if (who === 'X') {
+      cell.innerHTML = `
+        <svg class="cross-svg" viewBox="0 0 100 100">
+          <line x1="15" y1="15" x2="85" y2="85"/>
+          <line x1="85" y1="15" x2="15" y2="85"/>
+        </svg>`;
+    } else {
+      cell.innerHTML = `
+        <svg class="circle-svg" viewBox="0 0 100 100">
+          <circle cx="50" cy="50" r="34"/>
+        </svg>`;
+    }
+  }
+
+  function highlightWin(combo) {
+    combo.forEach(i => cells[i].classList.add('winning'));
+  }
+
+  function setStatus(cls, text) {
+    statusEl.className = `status ${cls}`;
+    statusEl.textContent = text;
+  }
+
+  function updateScores() {
+    scoreP.textContent = scores.player;
+    scoreC.textContent = scores.cpu;
+    scoreD.textContent = scores.draws;
+  }
+
+  // ─── New game ────────────────────────────────────────────────────────────────
+  function newGame() {
+    board      = Array(9).fill(null);
+    gameOver   = false;
+    playerTurn = true;
+    cells.forEach(c => {
+      c.innerHTML = '';
+      c.className = 'cell';
+    });
+    setStatus('player-turn', 'Your turn');
+  }
+
+  // init
+  hintEl.textContent = HINTS[difficulty];
+</script>
+</body>
+</html>
